@@ -143,6 +143,10 @@ ros2 launch leuze_bringup leuze_bringup_rsl400.launch.py sensor_ip:=192.168.20.2
 /status_scan1
 /status_scan2
 ```
+- `bind_ip` (optional, default `0.0.0.0`): The local IPv4 address the driver listens on. Set it to the address of the receiving device (e.g. `192.168.10.2`) to ignore other network interfaces.
+- `scanner_port` (optional, default `0` = off): The source UDP port of the scanner. If set, only datagrams from `sensor_ip` and this port are accepted.
+
+The driver only accepts datagrams sent from `sensor_ip`; datagrams from other addresses are ignored.
 
 > For more information on how to setup the IP and Port values of the scanner using Sensor Studio, see section *Scanner Setup*. 
 

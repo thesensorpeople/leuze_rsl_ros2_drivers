@@ -7,8 +7,10 @@
 #include <algorithm>
 
 
-RSL400Interface::RSL400Interface(std::string address, std::string port, std::string topic)
-: RslInterface(address, port)
+RSL400Interface::RSL400Interface(
+  std::string address, std::string port, std::string topic, std::string bind_ip,
+  std::string scanner_port)
+: RslInterface(address, port, bind_ip, scanner_port)
 {
   // angle range -135° to +135°, step 0.1
   pub_scan_ = this->create_publisher<LaserScan>(topic, 50);
@@ -37,6 +39,11 @@ RSL400Interface::RSL400Interface(std::string address, std::string port, std::str
     scan_size_ = 2700;  // Default value
   }
 
+  if (scan_size_ < 1) {
+    RCLCPP_WARN(get_logger(), "[Laser Scanner] Invalid scan_size, loading default value of 2700");
+    scan_size_ = 2700;
+  }
+
   scan_data_.resize(scan_size_);
 
   RCLCPP_INFO(get_logger(), "scan_frame: %s", scan_frame.c_str());
@@ -54,6 +61,13 @@ RSL400Interface::RSL400Interface(std::string address, std::string port, std::str
       get_logger(),
       "[Laser Scanner] Debug Mode is on. This might affect the performace.");
   }
+
+  this->declare_parameter("angle_min", rclcpp::PARAMETER_DOUBLE);  // Default min val (-135°)
+  this->declare_parameter("angle_max", rclcpp::PARAMETER_DOUBLE);  // Default min value (+135°)
+  this->declare_parameter("scan_time", rclcpp::PARAMETER_DOUBLE);  // 0.04; Default
+  this->declare_parameter("range_min", rclcpp::PARAMETER_DOUBLE);  // 0.001; Default
+  this->declare_parameter("range_max", rclcpp::PARAMETER_DOUBLE);  // 65.0; Max range 65m
+
   resetDefault();
 }
 
@@ -65,12 +79,6 @@ RSL400Interface::~RSL400Interface()
 
 void RSL400Interface::resetDefault()
 {
-  this->declare_parameter("angle_min", rclcpp::PARAMETER_DOUBLE);  // Default min val (-135°)
-  this->declare_parameter("angle_max", rclcpp::PARAMETER_DOUBLE);  // Default min value (+135°)
-  this->declare_parameter("scan_time", rclcpp::PARAMETER_DOUBLE);  // 0.04; Default
-  this->declare_parameter("range_min", rclcpp::PARAMETER_DOUBLE);  // 0.001; Default
-  this->declare_parameter("range_max", rclcpp::PARAMETER_DOUBLE);  // 65.0; Max range 65m
-
   double angle_min;
   try {
     angle_min = this->get_parameter("angle_min").as_double();
@@ -138,18 +146,28 @@ void RSL400Interface::resetDefault()
 void RSL400Interface::parseExtendedStatusProfile(
   std::basic_string<unsigned char> buffer)
 {
+  if (buffer.length() < sizeof(DatagramExtendedStatusProfile_rsl400)) {
+    RCLCPP_ERROR_STREAM_THROTTLE(
+      get_logger(), *this->get_clock(), 5000,
+      "[Laser Scanner] Parsing Extended Status Profile of incorrect length "
+        << buffer.length() << ", expected " << sizeof(DatagramExtendedStatusProfile_rsl400));
+    return;
+  }
+
   DatagramExtendedStatusProfile_rsl400 * esp =
     reinterpret_cast<DatagramExtendedStatusProfile_rsl400 *>(
     const_cast<unsigned char *>(buffer.c_str())
     );
 
   if (buffer.length() != esp->frame.h1.total_length) {
-    RCLCPP_ERROR_STREAM(
-      get_logger(),
+    RCLCPP_ERROR_STREAM_THROTTLE(
+      get_logger(), *this->get_clock(), 5000,
       "[Laser Scanner] Parsing Extended Status Profile of incorrect length "
         << buffer.length() << ", expected " << esp->frame.h1.total_length);
   }
-  verifyConfiguration(*esp);
+  if (!verifyConfiguration(*esp)) {
+    return;
+  }
 
   status_msg_.header.frame_id = header_frame_;
   status_msg_.header.stamp = this->get_clock()->now();
@@ -179,8 +197,16 @@ void RSL400Interface::parseExtendedStatusProfile(
 }
 
 
-void RSL400Interface::verifyConfiguration(DatagramExtendedStatusProfile_rsl400 d_esp)
+bool RSL400Interface::verifyConfiguration(DatagramExtendedStatusProfile_rsl400 d_esp)
 {
+  int beam_count = d_esp.getBeamCount();
+  if (beam_count <= 0) {
+    RCLCPP_ERROR_THROTTLE(
+      get_logger(), *this->get_clock(), 5000,
+      "[Laser Scanner] Invalid measurement contour description, skipping Extended Profile.");
+    return false;
+  }
+
   // Divide by 10 (resolution 0.1°)
   float min_angle_from_esp =
     (static_cast<float>(d_esp.measurement_contour_descritption.start_index) / 10);
@@ -197,32 +223,36 @@ void RSL400Interface::verifyConfiguration(DatagramExtendedStatusProfile_rsl400 d
   max_angle_from_esp = angles::from_degrees(max_angle_from_esp - avg_angle);
 
   if (!compareTwoFloats(min_angle_from_esp, laser_scan_.angle_min)) {
-    RCLCPP_WARN(
-      get_logger(),
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *this->get_clock(), 5000,
       "[Laser Scanner] Current internal minimum angle of %f does not match"
       " the value received from the laser %f. Adjusting internally",
       laser_scan_.angle_min, min_angle_from_esp);
     laser_scan_.angle_min = min_angle_from_esp;
   }
   if (!compareTwoFloats(max_angle_from_esp, laser_scan_.angle_max)) {
-    RCLCPP_WARN(
-      get_logger(),
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *this->get_clock(), 5000,
       "[Laser Scanner] Current internal maximum angle of %f does not match the value"
       " received from the laser %f. Adjusting internally", laser_scan_.angle_max,
       max_angle_from_esp);
     laser_scan_.angle_max = max_angle_from_esp;
   }
 
-  if (scan_size_ != d_esp.getBeamCount()) {
-    RCLCPP_WARN(
-      get_logger(),
+  if (scan_size_ != beam_count) {
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *this->get_clock(), 5000,
       "[Laser Scanner] Current internal beam count of %d does not match the value received"
-      "from the laser %d. Adjusting internally", scan_size_, d_esp.getBeamCount());
-    scan_size_ = d_esp.getBeamCount();
+      "from the laser %d. Adjusting internally", scan_size_, beam_count);
+    scan_size_ = beam_count;
+    laser_scan_.ranges.resize(scan_size_ + 1);
+    laser_scan_.intensities.resize(scan_size_ + 1);
   }
 
   if (measure_counter_ != 0) {
-    RCLCPP_WARN(get_logger(), "[Laser Scanner] Received ExtendedProfile at unexpected timing.");
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *this->get_clock(), 5000,
+      "[Laser Scanner] Received ExtendedProfile at unexpected timing.");
     measure_counter_ = 0;
   }
 
@@ -233,9 +263,11 @@ void RSL400Interface::verifyConfiguration(DatagramExtendedStatusProfile_rsl400 d
 
   // Length 48 is fixed
   if (d_esp.frame.h1.total_length != 48) {
-    RCLCPP_WARN(
-      get_logger(),
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *this->get_clock(), 5000,
       "[Laser Scanner] Parsing Extended Status Profile of incorrect length %d, expected 48",
       d_esp.frame.h1.total_length);
   }
+
+  return true;
 }

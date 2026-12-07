@@ -33,11 +33,19 @@ def generate_launch_description():
         print("Too few arguments => Setting ip, port and topic to default values (",
               udp_ip, udp_port, topic, ")")
 
+    bind_ip = "0.0.0.0"
+    scanner_port = "0"
+    for arg in sys.argv:
+        if arg.startswith('bind_ip:='):
+            bind_ip = arg.split(':=')[1]
+        if arg.startswith('scanner_port:='):
+            scanner_port = arg.split(':=')[1]
+
     leuze_rsl400_driver = Node(
         package='leuze_rsl_driver',
         executable='leuze_rsl400_driver',
         output='screen',
-        arguments=[udp_ip, udp_port, topic],
+        arguments=[udp_ip, udp_port, topic, bind_ip, scanner_port],
         parameters=[config_file_path]
     )
 

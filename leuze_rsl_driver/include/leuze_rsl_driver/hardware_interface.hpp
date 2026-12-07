@@ -18,12 +18,19 @@ template<typename ConnectionType>
 class HardwareInterface
 {
 public:
-  HardwareInterface(std::string address, std::string port, DataParser * parser)
+  HardwareInterface(
+    std::string address, std::string port, DataParser * parser,
+    std::string bind_ip = "0.0.0.0", std::string scanner_port = "0")
   {
-    this->connection = new ConnectionType(address, port);
+    this->connection = new ConnectionType(address, port, bind_ip, scanner_port);
     this->parser = parser;  // probably pass mutex, and conditional var?
 
     connection->set_handle_read(&DataParser::parseBuffer, parser);
+  }
+
+  ~HardwareInterface()
+  {
+    delete connection;
   }
 
   void connect()
@@ -34,7 +41,7 @@ public:
 
   void disconnect()
   {
-    // No actions needed
+    connection->disconnect();
   }
 
   bool isConnected()

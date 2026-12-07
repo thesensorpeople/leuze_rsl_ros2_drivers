@@ -16,6 +16,9 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 # find dependencies
+# Must be set before find_package(ament_cmake), which would otherwise default it to ON
+option(BUILD_TESTING "Build tests" OFF)
+
 find_package(ament_cmake REQUIRED)
 
 if(BUILD_TESTING)

@@ -25,8 +25,10 @@ template<typename ExtendedStatusProfileMsg>
 class RslInterface : public rclcpp::Node, HardwareInterface<UDPConnection>, DataParser
 {
 public:
-  RslInterface(std::string address, std::string port)
-  : Node("leuze_driver"), HardwareInterface(address, port, this)
+  RslInterface(
+    std::string address, std::string port, std::string bind_ip = "0.0.0.0",
+    std::string scanner_port = "0")
+  : Node("leuze_driver"), HardwareInterface(address, port, this, bind_ip, scanner_port)
   {
     // No action needed
   }
@@ -52,6 +54,13 @@ public:
       LogBufferToDebug(buffer);
     }
 
+    if (buffer.length() < sizeof(Frame)) {
+      RCLCPP_ERROR_STREAM_THROTTLE(
+        get_logger(), *this->get_clock(), 5000,
+        "[Laser Scanner] Received datagram of incorrect length " << buffer.length());
+      return -1;
+    }
+
     Frame * frame = reinterpret_cast<Frame *>(const_cast<unsigned char *>(buffer.c_str()) );
 
     // To get the scanner type (0 for RSL400, 1 for RSL200) extract the highest 8 bits of
@@ -67,14 +76,18 @@ public:
       parseExtendedStatusProfile(buffer);
     } else if ( (frame->id == 3) || (frame->id == 6) ) {
       if (configuration_received_ == false) {
-        RCLCPP_INFO(
-          get_logger(),
+        RCLCPP_INFO_THROTTLE(
+          get_logger(), *this->get_clock(), 5000,
           "[Laser Scanner] Scan data header not received, skipping measurement.");
       } else {
         if (static_cast<int>(frame->scan_number) != scan_number_) {
-          RCLCPP_INFO(
-            get_logger(),
+          RCLCPP_INFO_THROTTLE(
+            get_logger(), *this->get_clock(), 5000,
             "[Laser Scanner] Unexpected Scan Data id, skipping measurement.");
+        } else if (frame->block >= scan_data_.size()) {
+          RCLCPP_INFO_THROTTLE(
+            get_logger(), *this->get_clock(), 5000,
+            "[Laser Scanner] Unexpected Scan Data block, skipping measurement.");
         } else {
           scan_data_[frame->block] = parseScanData(buffer, frame);
         }
@@ -82,7 +95,9 @@ public:
     } else if (frame->id == 0) {
       return frame->id;
     } else {
-      RCLCPP_INFO(get_logger(), "[Laser Scanner] Unknown frame type ID : %d", frame->id);
+      RCLCPP_INFO_THROTTLE(
+        get_logger(), *this->get_clock(), 5000,
+        "[Laser Scanner] Unknown frame type ID : %d", frame->id);
       return -1;
     }
 
@@ -93,7 +108,9 @@ public:
     }
 
     if (measure_counter_ >= scan_size_) {
-      RCLCPP_WARN(get_logger(), "[Laser Scanner] Scan measure counter overflowed, resetting");
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *this->get_clock(), 5000,
+        "[Laser Scanner] Scan measure counter overflowed, resetting");
       configuration_received_ = false;
       resetDefault();
     }
@@ -140,12 +157,22 @@ protected:
     DatagramMeasurementDataType mdt;
     unsigned int length = 0;
     mdt.frame = frame;
+
+    // Buffer length should match length declared by header
+    if (mdt.frame->h1.total_length != buffer.length()) {
+      RCLCPP_ERROR_STREAM_THROTTLE(
+        get_logger(), *this->get_clock(), 5000,
+        "[Laser Scanner] Parsing Scan data message of incorrect length "
+          << buffer.length() << ", expected " << mdt.frame->h1.total_length);
+      return mdt;
+    }
+
     if (frame->id == 3) {
       length = (frame->h1.total_length - 20) / 4;
 
       // Capturing 4 bytes at a time - 2 for distance and 2 for signal strength
       // as per UDP spec pg 14 table 3.6
-      for (unsigned int i = 20; i < buffer.length(); i += 4) {
+      for (unsigned int i = 20; i + 3 < buffer.length(); i += 4) {
         uint16_t distance = convertBytesToUint16(buffer[i], buffer[i + 1]);
         uint16_t intensity = convertBytesToUint16(buffer[i + 2], buffer[i + 3]);
         mdt.data_distance.push_back(distance);
@@ -154,21 +181,13 @@ protected:
     } else if (frame->id == 6) {
       length = (frame->h1.total_length - 20) / 2;
       // Capturing 2 bytes at a time for distance
-      for (unsigned int i = 20; i < buffer.length(); i += 2) {
+      for (unsigned int i = 20; i + 1 < buffer.length(); i += 2) {
         uint16_t distance = convertBytesToUint16(buffer[i], buffer[i + 1]);
         mdt.data_distance.push_back(distance);
         mdt.data_signal_strength.push_back(0.0);
       }
     }
 
-    // Buffer length should match length declared by header
-    if (mdt.frame->h1.total_length != buffer.length()) {
-      RCLCPP_ERROR_STREAM(
-        get_logger(),
-        "[Laser Scanner] Parsing Scan data message of incorrect length "
-          << buffer.length() << ", expected " << mdt.frame->h1.total_length);
-      return mdt;
-    }
     // Number of distance/signal values is equal to data length in bytes/4
     // (because 4 bytes per value)
     // Data langth is total length of datagram - 20 (which is fixed frame size)

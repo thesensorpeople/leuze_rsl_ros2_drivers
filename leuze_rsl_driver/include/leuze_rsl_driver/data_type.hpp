@@ -86,6 +86,10 @@ struct DatagramExtendedStatusProfile_rsl400
 
   int getBeamCount()
   {
+    auto & contour = measurement_contour_descritption;
+    if (contour.index_interval == 0 || contour.stop_index < contour.start_index) {
+      return 0;
+    }
     return 1 + static_cast<int>(ceil(
              (measurement_contour_descritption.stop_index -
              measurement_contour_descritption.start_index) /
@@ -132,6 +136,10 @@ struct DatagramExtendedStatusProfile_rsl200
 
   int getBeamCount()
   {
+    auto & contour = measurement_contour_descritption;
+    if (contour.index_interval == 0 || contour.stop_index < contour.start_index) {
+      return 0;
+    }
     return 1 + static_cast<int>(ceil(
              (measurement_contour_descritption.stop_index -
              measurement_contour_descritption.start_index) /

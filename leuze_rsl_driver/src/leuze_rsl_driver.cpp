@@ -21,14 +21,26 @@ int main(int argc, char ** argv)
   std::string port = argv[2];
   std::string topic = argv[3];
 
+  std::string bind_ip = "0.0.0.0";
+  std::string scanner_port = "0";
+  auto args = rclcpp::remove_ros_arguments(argc, argv);
+  if (args.size() > 4) {
+    bind_ip = args[4];
+  }
+  if (args.size() > 5) {
+    scanner_port = args[5];
+  }
+
   std::cout << "address: " << address << std::endl;
   std::cout << "port: " << port << std::endl;
   std::cout << "topic: " << topic << std::endl;
+  std::cout << "bind_ip: " << bind_ip << std::endl;
+  std::cout << "scanner_port: " << scanner_port << std::endl;
 
   #if defined(RSL200)
-  auto node = std::make_shared<RSL200Interface>(address, port, topic);
+  auto node = std::make_shared<RSL200Interface>(address, port, topic, bind_ip, scanner_port);
   #elif defined(RSL400)
-  auto node = std::make_shared<RSL400Interface>(address, port, topic);
+  auto node = std::make_shared<RSL400Interface>(address, port, topic, bind_ip, scanner_port);
   #endif
 
   node->connect();

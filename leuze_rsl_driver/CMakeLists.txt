@@ -18,13 +18,14 @@ endif()
 # find dependencies
 find_package(Boost COMPONENTS thread REQUIRED)
 
+# Must be set before find_package(ament_cmake), which would otherwise default it to ON
+option(BUILD_TESTING "Build tests" OFF)
+
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(leuze_msgs REQUIRED)
 find_package(angles REQUIRED)
-
-option(BUILD_TESTING "Build tests" OFF)
 
 if(BUILD_TESTING)
   # Include Lint

@@ -23,6 +23,8 @@ public:
 class Connection
 {
 public:
+  virtual ~Connection() = default;
+
   void start_read(std::size_t n)
   {
     async_read(n, &Connection::handle_packet);
@@ -52,7 +54,9 @@ public:
     try {
       close();
       io_service.stop();
-      if (boost::this_thread::get_id() != io_service_thread.get_id()) {
+      if (io_service_thread.joinable() &&
+        boost::this_thread::get_id() != io_service_thread.get_id())
+      {
         io_service_thread.join();
       }
     } catch (std::exception & e) {
@@ -71,6 +75,7 @@ public:
 
   virtual void connect() = 0;
   virtual void close() = 0;
+  virtual bool is_expected_sender() = 0;
 
 protected:
   std::basic_string<unsigned char> get_buffer_string(std::size_t n)
@@ -84,14 +89,22 @@ protected:
 
   void handle_packet(const boost::system::error_code & ec, std::size_t n)
   {
-    (void)ec;  // Avoid warning "unused parameter"
-    // ToDo: Implement error handling for this if needed
-    std::basic_string<unsigned char> str = get_buffer_string(n);
-    if (str.empty()) {
+    if (ec == boost::asio::error::operation_aborted || !is_connected_) {
       return;
     }
-
-    handle_read(str);
+    // ToDo: Implement error handling for this if needed
+    std::basic_string<unsigned char> str = get_buffer_string(n);
+    if (!ec && !is_expected_sender()) {
+      async_read(65507, &Connection::handle_packet);
+      return;
+    }
+    if (!str.empty()) {
+      try {
+        handle_read(str);
+      } catch (const std::exception & e) {
+        std::cerr << "Exception: " << e.what() << std::endl;
+      }
+    }
     async_read(65507, &Connection::handle_packet);
   }
 
@@ -107,30 +120,46 @@ protected:
     std::size_t n)>
     h) = 0;
 
-  bool is_connected_;
-  double last_data_time;
+  bool is_connected_ = false;
+  double last_data_time = 0;
   std::string ip_address, port;
 };
 
 class UDPConnection : public Connection
 {
 public:
-  UDPConnection(std::string IP, std::string port)
+  UDPConnection(
+    std::string IP, std::string port, std::string bind_ip = "0.0.0.0",
+    std::string scanner_port = "0")
   {
     this->ip_address = IP;
     this->port = port;
+    this->bind_ip = bind_ip;
+    this->scanner_port = scanner_port;
+  }
+  ~UDPConnection()
+  {
+    disconnect();
+    delete udp_socket;
   }
   void connect()
   {
     udp_socket = new boost::asio::ip::udp::socket(
       io_service,
       boost::asio::ip::udp::endpoint(
-        boost::asio::ip::udp::v4(),
+        boost::asio::ip::address::from_string(bind_ip),
         atoi(port.c_str())));
     port = std::to_string(udp_socket->local_endpoint().port());
     udp_endpoint = boost::asio::ip::udp::endpoint(
       boost::asio::ip::address::from_string(ip_address),
       atoi(port.c_str()));
+
+    if (atoi(scanner_port.c_str()) != 0) {
+      udp_socket->connect(
+        boost::asio::ip::udp::endpoint(
+          boost::asio::ip::address::from_string(ip_address),
+          atoi(scanner_port.c_str())));
+    }
 
     is_connected_ = true;
   }
@@ -140,6 +169,19 @@ public:
     if (udp_socket) {
       udp_socket->close();
     }
+  }
+
+  bool is_expected_sender()
+  {
+    if (sender_endpoint.address() == udp_endpoint.address()) {
+      return true;
+    }
+    if (!sender_rejected) {
+      std::cerr << "Ignoring datagrams from " << sender_endpoint.address().to_string() <<
+        ", expected " << ip_address << std::endl;
+      sender_rejected = true;
+    }
+    return false;
   }
 
 private:
@@ -153,7 +195,7 @@ private:
 
     // This is no simulation => Receive data from a real sensor:
     udp_socket->async_receive_from(
-      boost::asio::buffer(bufs), udp_endpoint,
+      boost::asio::buffer(bufs), sender_endpoint,
       boost::bind(
         handle_packet, this,
         boost::asio::placeholders::error,
@@ -167,8 +209,11 @@ private:
 #endif
   }
 
-  boost::asio::ip::udp::socket * udp_socket;
+  boost::asio::ip::udp::socket * udp_socket = nullptr;
   boost::asio::ip::udp::endpoint udp_endpoint;
+  boost::asio::ip::udp::endpoint sender_endpoint;
+  std::string bind_ip, scanner_port;
+  bool sender_rejected = false;
 };
 
 #endif  // LEUZE_RSL_DRIVER__COMMUNICATION_HPP_

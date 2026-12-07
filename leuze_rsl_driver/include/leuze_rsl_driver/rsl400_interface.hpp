@@ -12,12 +12,14 @@
 class RSL400Interface : public RslInterface<leuze_msgs::msg::ExtendedStatusProfileMsgRsl400>
 {
 public:
-  RSL400Interface(std::string address, std::string port, std::string topic);
+  RSL400Interface(
+    std::string address, std::string port, std::string topic, std::string bind_ip = "0.0.0.0",
+    std::string scanner_port = "0");
   ~RSL400Interface();
 
 protected:
   void resetDefault() override;
-  void verifyConfiguration(DatagramExtendedStatusProfile_rsl400 d_esp);
+  bool verifyConfiguration(DatagramExtendedStatusProfile_rsl400 d_esp);
   void parseExtendedStatusProfile(std::basic_string<unsigned char> buffer) override;
 };
 
